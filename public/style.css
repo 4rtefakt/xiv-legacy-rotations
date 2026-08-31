@@ -177,6 +177,18 @@ h3, h4 { color: var(--muted); }
 .variant-count { color: var(--accent); font-weight: 600; min-width: 2rem; }
 .variant-seq { display: flex; gap: 2px; flex-wrap: wrap; }
 .variant-dps { color: var(--text); font-size: 0.85rem; white-space: nowrap; }
+.variant-parse { color: var(--muted); font-size: 0.78rem; white-space: nowrap; }
+
+.scope-banner {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  padding: 0.5rem 0.9rem; margin: 0.5rem 0 1rem; font-size: 0.85rem; color: var(--muted);
+}
+.scope-banner.warn { border-color: var(--accent); color: var(--text); }
+.scope-toggle {
+  background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--border);
+  border-radius: 6px; padding: 0.2rem 0.7rem; cursor: pointer; font-size: 0.8rem; margin-left: 0.4rem;
+}
+.scope-toggle:hover { border-color: var(--accent-2); }
 .best-badge {
   background: var(--accent); color: #1b1e2a; border-radius: 4px;
   font-size: 0.65rem; font-weight: 600; padding: 1px 5px; margin-left: 6px; vertical-align: middle;
@@ -215,3 +227,12 @@ th { color: var(--muted); font-weight: 500; }
 .log-list li { margin-bottom: 0.2rem; }
 
 footer { margin-top: 2rem; color: var(--muted); font-size: 0.8rem; text-align: center; }
+
+/* home-page crawl progress tracker */
+.crawl-tracker {
+  margin: 2rem auto 0; max-width: 560px; text-align: center;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  padding: 0.75rem 1rem;
+}
+.crawl-tracker-line { font-size: 0.85rem; margin-bottom: 0.4rem; }
+.crawl-tracker .freq-track { margin-bottom: 0.4rem; }

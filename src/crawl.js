@@ -9,7 +9,7 @@ import { aggregateCombo, buildIndex } from './aggregate.js';
 const TASKS_PER_TICK = 30;
 const TASK_CONCURRENCY = 6;
 const RANKINGS_KEEP = 50; // consumables/stats sample per (encounter, job)
-const OPENER_SAMPLE = 50; // logs whose full cast timeline we fetch (all of them)
+const PARSE_FLOOR = 70; // minimum parse percentile a log must have to be sampled
 const OPENER_WINDOW_MS = 45000; // opener window: first ~45s of play
 const MAX_ATTEMPTS = 3;
 
@@ -55,6 +55,19 @@ export async function discover(env) {
     for (const zone of zones) {
       for (const e of zone.encounters ?? []) {
         if (!enc.match.test(e.name)) continue;
+        // Partitions come in Standard/Non-Standard pairs per patch, with a
+        // triple of pairs per patch (international / CN / KR mirrors); the
+        // FIRST "Standard Comps (X.Y)" of each patch is the international
+        // one. Crawl the current patch plus the two before it.
+        const byPatch = new Map();
+        for (const p of zone.partitions ?? []) {
+          const m = /^Standard.*\(([\d.]+)\)/.exec(p.name ?? '');
+          if (m && !byPatch.has(m[1])) byPatch.set(m[1], p.id);
+        }
+        const patches = [...byPatch.entries()]
+          .sort((a, b) => parseFloat(b[0]) - parseFloat(a[0]))
+          .slice(0, 3)
+          .map(([patch, id], i) => ({ id, patch, current: i === 0 }));
         const cand = {
           slug: enc.slug,
           id: e.id,
@@ -62,7 +75,8 @@ export async function discover(env) {
           level: enc.level,
           zone: zone.name,
           expansionId: zone.expansion?.id ?? 0,
-          partition: (zone.partitions ?? []).find((p) => p.default)?.id ?? null,
+          partition: patches[0]?.id ?? (zone.partitions ?? []).find((p) => p.default)?.id ?? null,
+          partitions: patches,
         };
         candidates.push(cand);
         if (!best || cand.expansionId > best.expansionId) best = cand;
@@ -95,11 +109,16 @@ export async function seedRun(env) {
     .first();
 
   const stmt = env.DB.prepare(
-    "INSERT INTO tasks (run_id, kind, encounter_id, job, status) VALUES (?, 'rankings', ?, ?, 'pending')"
+    "INSERT INTO tasks (run_id, kind, encounter_id, job, payload, status) VALUES (?, 'rankings', ?, ?, ?, 'pending')"
   );
   const inserts = [];
   for (const enc of encounters) {
-    for (const job of JOBS) inserts.push(stmt.bind(run.id, enc.id, job.spec));
+    const partitions = enc.partitions?.length ? enc.partitions : [{ id: enc.partition, patch: null, current: true }];
+    for (const job of JOBS) {
+      for (const part of partitions) {
+        inserts.push(stmt.bind(run.id, enc.id, job.spec, JSON.stringify(part)));
+      }
+    }
   }
   await env.DB.batch(inserts);
   return { runId: run.id, tasks: inserts.length };
@@ -267,51 +286,64 @@ async function handleTask(env, run, task) {
   }
 }
 
+/** One rankings task = one (encounter, job, partition). Pages through the
+ * whole ranked pool so each entry gets a real parse percentile, then keeps
+ * only parses at or above PARSE_FLOOR (capped at RANKINGS_KEEP). */
 async function handleRankings(env, run, task) {
-  const encounters = await getConfig(env, 'encounters');
-  const enc = encounters.find((e) => e.id === task.encounter_id);
-  const data = await gql(
-    env,
-    `query ($id: Int!, $spec: String!, $partition: Int) {
-      worldData { encounter(id: $id) {
-        characterRankings(specName: $spec, metric: rdps, includeCombatantInfo: true, partition: $partition, page: 1)
-      } }
-    }`,
-    { id: task.encounter_id, spec: task.job, partition: enc?.partition ?? null }
-  );
-  const rankings = data.worldData?.encounter?.characterRankings?.rankings ?? [];
-  const entries = rankings.slice(0, RANKINGS_KEEP);
+  const part = task.payload ? JSON.parse(task.payload) : { id: null, patch: null, current: true };
+
+  const all = [];
+  for (let page = 1; page <= 8; page++) {
+    const data = await gql(
+      env,
+      `query ($id: Int!, $spec: String!, $partition: Int, $page: Int!) {
+        worldData { encounter(id: $id) {
+          characterRankings(specName: $spec, metric: rdps, partition: $partition, page: $page)
+        } }
+      }`,
+      { id: task.encounter_id, spec: task.job, partition: part.id, page }
+    );
+    const cr = data.worldData?.encounter?.characterRankings;
+    all.push(...(cr?.rankings ?? []));
+    if (!cr?.hasMorePages) break;
+  }
+  const pool = all.length;
+  const entries = all
+    .map((r, i) => ({ ...r, rank: i + 1, percentile: Math.round((100 * (1 - (i + 1) / pool)) * 10) / 10 }))
+    .filter((r) => r.percentile >= PARSE_FLOOR)
+    .slice(0, RANKINGS_KEEP);
 
   const rowStmt = env.DB.prepare(
     `INSERT OR REPLACE INTO extracts
-     (run_id, encounter_id, job, report_code, fight_id, player_name, player_server, rank, rdps, duration_ms, fetched_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     (run_id, encounter_id, job, report_code, fight_id, player_name, player_server, rank, percentile, part_id, patch, rdps, duration_ms, fetched_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   const taskStmt = env.DB.prepare(
     "INSERT INTO tasks (run_id, kind, encounter_id, job, payload, status) VALUES (?, 'extract', ?, ?, ?, 'pending')"
   );
   const batch = [];
-  entries.forEach((r, i) => {
+  for (const r of entries) {
     const code = r.report?.code;
     const fightID = r.report?.fightID;
-    if (!code || fightID == null) return;
+    if (!code || fightID == null) continue;
     // Anonymized logs randomize actor names, so the player can't be resolved.
-    if (r.name === 'Anonymous' || code.startsWith('a:')) return;
+    if (r.name === 'Anonymous' || code.startsWith('a:')) continue;
     batch.push(
       rowStmt.bind(
         run.id, task.encounter_id, task.job,
         code, fightID, r.name ?? '?', r.server?.name ?? null,
-        i + 1, r.amount ?? null, r.duration ?? null, now()
+        r.rank, r.percentile, part.id, part.patch, r.amount ?? null, r.duration ?? null, now()
       )
     );
     batch.push(
       taskStmt.bind(
         run.id, task.encounter_id, task.job,
-        JSON.stringify({ reportCode: code, fightID, playerName: r.name ?? '?', needsOpener: i < OPENER_SAMPLE })
+        JSON.stringify({ reportCode: code, fightID, playerName: r.name ?? '?', needsOpener: true })
       )
     );
-  });
+  }
   if (batch.length) await env.DB.batch(batch);
+  console.log(JSON.stringify({ msg: 'rankings', enc: task.encounter_id, job: task.job, patch: part.patch, pool, kept: entries.length }));
 }
 
 /** Resolve the fight (timing + actors), then fetch per-player cast/buff tables. */
@@ -529,14 +561,24 @@ async function handleAggregate(env, run, task) {
   }
   const { isGcd, descriptions, categories } = await classifyAbilities(env, [...rotationIds]);
 
-  // Only credit encounters that actually contributed rows to this page.
-  const presentIds = new Set(rows.map((r) => r.encounter_id));
-  const page = aggregateCombo({
-    rows, level, sources: levelEncs.filter((e) => presentIds.has(e.id)),
-    spec: task.job, runId: run.id, isGcd, descriptions, categories, buildConsensus,
-  });
-  if (!page) return;
-  await env.PUB.put(`pub:${page.level.slug}:${page.job.slug}`, JSON.stringify(page));
+  // Publish two scopes: all recent patches merged (default, shown with a
+  // warning) and the current patch only (the "?scope=current" toggle).
+  const currentParts = new Set(
+    levelEncs.flatMap((e) => (e.partitions ?? []).filter((p) => p.current).map((p) => p.id))
+  );
+  const scopes = [
+    ['all', rows, ''],
+    ['current', rows.filter((r) => r.part_id == null || currentParts.has(r.part_id)), ':cur'],
+  ];
+  for (const [scope, scopeRows, suffix] of scopes) {
+    const presentIds = new Set(scopeRows.map((r) => r.encounter_id));
+    const page = aggregateCombo({
+      rows: scopeRows, level, sources: levelEncs.filter((e) => presentIds.has(e.id)),
+      spec: task.job, runId: run.id, isGcd, descriptions, categories, buildConsensus, scope,
+    });
+    if (!page) continue;
+    await env.PUB.put(`pub:${page.level.slug}:${page.job.slug}${suffix}`, JSON.stringify(page));
+  }
 }
 
 /**

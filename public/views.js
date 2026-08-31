@@ -75,6 +75,25 @@ export function renderError(message) {
   );
 }
 
+/** Patch-scope banner on job pages: warn when older patches are merged in,
+ * with a toggle between the two published aggregations. */
+function scopeBanner(meta) {
+  const patches = meta.patches ?? [];
+  if (meta.scope === 'current') {
+    return el('div', { class: 'scope-banner' },
+      `Showing the current patch only${patches[0] ? ` (${patches[0].patch}, ${patches[0].logCount} logs)` : ''}. `,
+      el('button', { class: 'scope-toggle', onclick: () => window.__setPatchScope('all') },
+        'Include previous patches for a larger sample'));
+  }
+  if (patches.length > 1) {
+    return el('div', { class: 'scope-banner warn' },
+      `⚠ Includes logs from patches ${patches.map((p) => `${p.patch} (${p.logCount})`).join(', ')} — minor job or balance changes may apply between patches. `,
+      el('button', { class: 'scope-toggle', onclick: () => window.__setPatchScope('current') },
+        'Use current patch only'));
+  }
+  return null;
+}
+
 function previewBanner(preview) {
   if (!preview) return null;
   return el('div', { class: 'preview-banner' },
@@ -82,7 +101,19 @@ function previewBanner(preview) {
     `The real data set (top-ranked FF Logs kills) is being collected right now and should replace this automatically ${preview.eta ?? 'soon'}.`);
 }
 
-export function renderHome(index) {
+/** Home-page footer widget: live progress of an in-flight data refresh. */
+function crawlTracker(status) {
+  if (!status?.running || !status.total) return null;
+  const pct = Math.min(99, Math.round((status.done / status.total) * 100));
+  return el('div', { class: 'crawl-tracker' },
+    el('div', { class: 'crawl-tracker-line' },
+      `🔄 Data refresh in progress — ${status.done.toLocaleString()} of ~${status.total.toLocaleString()} tasks (${pct}%)`),
+    el('div', { class: 'freq-track' }, el('div', { class: 'freq-fill', style: `width:${pct}%` })),
+    el('div', { class: 'hint' },
+      `Started ${new Date(status.startedAt).toLocaleString()} · the task count grows while new work is discovered, so the percentage is an estimate. Current data stays live until the refresh completes.`));
+}
+
+export function renderHome(index, status) {
   return el('div', { class: 'container' },
     previewBanner(index.preview),
     el('header', { class: 'hero' },
@@ -100,6 +131,7 @@ export function renderHome(index) {
         )
       )
     ),
+    crawlTracker(status),
     renderFooter(index.generatedAt),
   );
 }
@@ -145,7 +177,9 @@ export function renderJob(page) {
       el('span', { class: `role-${job.role}` }, job.name),
       el('span', { class: 'job-title-enc' }, ` — ${level.name}`)),
     el('p', { class: 'meta-line' },
-      `Aggregated from ${meta.sampleSize} top-ranked ${sourceNames} logs (${meta.openerSampleSize} full timelines) · updated ${fmtDate(meta.generatedAt)}`),
+      `Aggregated from ${meta.sampleSize} top-ranked ${sourceNames} logs (${meta.openerSampleSize} full timelines`
+      + (meta.avgParse != null ? `, avg parse ${meta.avgParse}` : '') + `) · updated ${fmtDate(meta.generatedAt)}`),
+    scopeBanner(meta),
 
     section('Proposed opener',
       opener.slots.length
@@ -153,7 +187,7 @@ export function renderJob(page) {
             opener.proposed
               ? el('p', { class: 'proposed-line' },
                   el('strong', {}, `≈${opener.proposed.dps?.toLocaleString() ?? '?'} DPS`),
-                  ` luck-adjusted over the first 45s · ${opener.proposed.bestMeasured ? 'the best-measured opening' : 'the most common opening'} among the top logs (used by ${opener.proposed.count} of ${opener.proposed.of})`,
+                  ` luck-adjusted over the first 45s · ${opener.proposed.bestMeasured ? 'the best-measured opening' : 'the most common opening'} among the top logs (used by ${opener.proposed.count} of ${opener.proposed.of}${opener.proposed.avgParse != null ? `, avg parse ${opener.proposed.avgParse}` : ''})`,
                   opener.proposed.unprovenHigher
                     ? el('span', { class: 'hint' },
                         ' — rarer variations below measured higher, but on too few logs (< 3) to rule out run-to-run luck')
@@ -232,7 +266,7 @@ export function renderJob(page) {
         el('ol', { class: 'log-list' }, ...logs.map((l) =>
           el('li', {},
             el('a', { href: l.url, target: '_blank', rel: 'noopener' }, l.player),
-            ` — ${Math.round(l.rdps)} rdps${l.durationMs ? ` · ${fmtDuration(l.durationMs)}` : ''}${l.via ? ` · ${l.via.toUpperCase()}` : ''}`))))),
+            ` — ${Math.round(l.rdps)} rdps${l.parse != null ? ` · p${l.parse}` : ''}${l.durationMs ? ` · ${fmtDuration(l.durationMs)}` : ''}${l.via ? ` · ${l.via.toUpperCase()}` : ''}${l.patch ? ` · ${l.patch}` : ''}`))))),
 
     renderFooter(meta.generatedAt),
   );
@@ -329,6 +363,9 @@ function renderVariants(variants, abilities) {
         v.medianDps != null
           ? el('span', { class: 'variant-dps', title: 'Median opener DPS across these logs, crit/direct-hit luck normalized to each player’s full-fight rates' },
               `≈${v.medianDps.toLocaleString()} dps`)
+          : null,
+        v.avgParse != null
+          ? el('span', { class: 'variant-parse', title: 'Average parse percentile of the logs using this opening' }, `avg parse ${v.avgParse}`)
           : null,
         v.isPrimary ? el('span', { class: 'best-badge' }, 'shown above') : null,
         v.exampleUrl ? el('a', { href: v.exampleUrl, target: '_blank', rel: 'noopener' }, 'example log') : null)),

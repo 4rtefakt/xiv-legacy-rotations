@@ -49,9 +49,9 @@ const percentile = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.floor(
  * Build the published page JSON for one (level, job) from the extract rows of
  * every same-level encounter. Pure aside from the injected buildConsensus.
  */
-export function aggregateCombo({ rows, level, sources, spec, runId, isGcd, descriptions, categories, buildConsensus }) {
+export function aggregateCombo({ rows, level, sources, spec, runId, isGcd, descriptions, categories, buildConsensus, scope = 'all' }) {
   const job = jobBySpec(spec);
-  if (!job || !level || !sources?.length) return null;
+  if (!job || !level || !sources?.length || !rows.length) return null;
   const sourceById = new Map(sources.map((s) => [s.id, s]));
   // Merge ordering across encounters: best parses first.
   rows = rows.slice().sort((a, b) => (b.rdps ?? 0) - (a.rdps ?? 0));
@@ -101,6 +101,8 @@ export function aggregateCombo({ rows, level, sources, spec, runId, isGcd, descr
     const dps = (v.members ?? []).map((i) => openerDps[i]).filter((x) => x != null).sort((a, b) => a - b);
     v.medianDps = dps.length ? Math.round(dps[Math.floor(dps.length / 2)]) : null;
     v.dpsSample = dps.length;
+    const parses = (v.members ?? []).map((i) => openerRows[i].percentile).filter((x) => x != null);
+    v.avgParse = parses.length ? Math.round(parses.reduce((a, b) => a + b, 0) / parses.length) : null;
   }
 
   // The proposed opener is the best-MEASURED variant (given enough DPS
@@ -127,6 +129,7 @@ export function aggregateCombo({ rows, level, sources, spec, runId, isGcd, descr
     slots = p2.slots;
     proposed = {
       dps: primary.medianDps,
+      avgParse: primary.avgParse,
       count: primary.count,
       of: sequences.length,
       bestMeasured: qualified.length > 1,
@@ -306,6 +309,21 @@ export function aggregateCombo({ rows, level, sources, spec, runId, isGcd, descr
     meta: {
       generatedAt: new Date().toISOString(),
       runId,
+      scope, // 'all' (recent patches merged) | 'current' (latest patch only)
+      patches: (() => {
+        const byPatch = new Map();
+        for (const r of rows) {
+          const key = r.patch ?? '?';
+          byPatch.set(key, (byPatch.get(key) ?? 0) + 1);
+        }
+        return [...byPatch.entries()]
+          .sort((a, b) => parseFloat(b[0]) - parseFloat(a[0]))
+          .map(([patch, logCount]) => ({ patch, logCount }));
+      })(),
+      avgParse: (() => {
+        const p = rows.map((r) => r.percentile).filter((x) => x != null);
+        return p.length ? Math.round(p.reduce((a, b) => a + b, 0) / p.length) : null;
+      })(),
       sampleSize: rows.length,
       openerSampleSize: openerRows.length,
       attribution: 'Data sourced from FF Logs (fflogs.com)',
@@ -318,8 +336,10 @@ export function aggregateCombo({ rows, level, sources, spec, runId, isGcd, descr
     gear,
     consumables,
     castStats,
-    logs: rows.slice(0, 100).map((r) => ({
+    logs: rows.slice(0, 150).map((r) => ({
       rank: r.rank,
+      parse: r.percentile != null ? Math.round(r.percentile) : null,
+      patch: r.patch ?? null,
       via: sourceById.get(r.encounter_id)?.slug ?? null,
       player: r.player_server ? `${r.player_name} @ ${r.player_server}` : r.player_name,
       rdps: r.rdps,

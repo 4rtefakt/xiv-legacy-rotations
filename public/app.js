@@ -1,7 +1,17 @@
-import { renderHome, renderLevel, renderJob, renderError } from './views.js?v=13';
+import { renderHome, renderLevel, renderJob, renderError } from './views.js?v=15';
 
 const app = document.getElementById('app');
 let indexCache = null;
+
+// Patch scope for job pages: 'all' (recent patches merged) or 'current'.
+// Remembered per browser; falls back cleanly where storage is unavailable.
+let patchScope = 'all';
+try { patchScope = localStorage.getItem('patchScope') === 'current' ? 'current' : 'all'; } catch {}
+window.__setPatchScope = (s) => {
+  patchScope = s === 'current' ? 'current' : 'all';
+  try { localStorage.setItem('patchScope', patchScope); } catch {}
+  route();
+};
 
 async function getIndex() {
   if (indexCache) return indexCache;
@@ -17,13 +27,15 @@ async function route() {
   try {
     const index = await getIndex();
     if (parts.length === 0) {
-      app.replaceChildren(renderHome(index));
+      const status = await fetch('/api/status.json').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      app.replaceChildren(renderHome(index, status));
     } else if (parts.length === 1) {
       const lvl = index.levels.find((l) => l.slug === parts[0]);
       if (!lvl) throw new Error('Unknown level');
       app.replaceChildren(renderLevel(lvl, index.preview));
     } else {
-      const res = await fetch(`/api/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}.json`);
+      const q = patchScope === 'current' ? '?scope=current' : '';
+      const res = await fetch(`/api/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}.json${q}`);
       if (!res.ok) throw new Error('No data for this encounter/job combination yet.');
       app.replaceChildren(renderJob(await res.json()));
     }

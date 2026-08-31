@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS extracts (
   player_server TEXT,
   source_id INTEGER, -- resolved during extract
   rank INTEGER,
+  percentile REAL, -- parse percentile within its partition's ranked pool
+  part_id INTEGER, -- FFLogs partition the log ranked in
+  patch TEXT, -- human patch label for that partition (e.g. '7.5')
   rdps REAL,
   duration_ms INTEGER,
   gear_json TEXT,

@@ -105,6 +105,9 @@ const mkRow = (i, rotationSeq) => ({
   fight_id: 1,
   player_name: `Player ${i}`,
   player_server: 'Ragnarok',
+  percentile: 99 - i,
+  part_id: i < 7 ? 37 : 31,
+  patch: i < 7 ? '7.5' : '7.4',
   source_id: i,
   rank: i + 1,
   rdps: 5000 - i * 10,
@@ -160,6 +163,12 @@ check('burst shows repeats (full combo, not dedup)',
 check('filler priority on page', page.filler.length >= 3 && page.filler[0].castsPerMin > 0);
 check('variant has dps + no members leak', page.opener.variants.every((v) => !('members' in v)) && page.opener.variants[0].medianDps > 0);
 check('proposed opener with dps', page.opener.proposed?.count === 5 && page.opener.proposed.dps > 0);
+check('avg parse on proposed + variants + meta',
+  page.opener.proposed.avgParse >= 70 && page.opener.variants[0].avgParse > 0 && page.meta.avgParse > 0);
+check('patches metadata with per-patch counts',
+  page.meta.patches.length === 2 && page.meta.patches[0].patch === '7.5' && page.meta.patches[0].logCount === 7);
+check('logs carry parse + patch', page.logs[0].parse >= 90 && page.logs[0].patch === '7.5');
+check('scope label defaults to all', page.meta.scope === 'all');
 check('primary variant flagged', page.opener.variants.filter((v) => v.isPrimary).length === 1);
 const inDisplays = (id) => page.filler.some((f) => f.abilityId === id)
   || page.opener.slots.some((s) => s.abilityId === id || s.weaves.some((w) => w.abilityId === id))
