@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "xiv-legacy-rotations",
+  "main": "src/index.js",
+  "compatibility_date": "2026-08-30",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/admin/*"]
+  },
+  "triggers": {
+    // Monday 03:00 UTC: seed the weekly crawl. Every minute: drain the task queue.
+    "crons": ["0 3 * * 1", "* * * * *"]
+  },
+  "kv_namespaces": [
+    { "binding": "PUB", "id": "89db8183443c40b2972cd3282a2860a7" }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "xiv-legacy-rotations",
+      "database_id": "fa82501f-2987-4881-8abd-363a503de6fc"
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  }
+}
